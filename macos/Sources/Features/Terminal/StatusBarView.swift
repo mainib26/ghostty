@@ -15,9 +15,12 @@ final class SystemMonitor: ObservableObject {
     @Published private(set) var txRate: Double = 0
     @Published private(set) var agents = 0
     @Published private(set) var agentsBusy = 0
+    @Published private(set) var diskFree: Int64 = 0
+    @Published private(set) var diskTotal: Int64 = 0
     let ramTotal: UInt64 = ProcessInfo.processInfo.physicalMemory
 
     var ramFraction: Double { ramTotal == 0 ? 0 : min(1, Double(ramUsed) / Double(ramTotal)) }
+    var diskUsedFraction: Double { diskTotal == 0 ? 0 : min(1, 1 - Double(diskFree) / Double(diskTotal)) }
 
     private static let interval: TimeInterval = 2
     private static let historyLength = 40
@@ -39,6 +42,7 @@ final class SystemMonitor: ObservableObject {
         sampleCPU()
         sampleNet()
         if tick % 5 == 0 { sampleAgents() }
+        if tick % 15 == 0 { sampleDisk() }
         tick += 1
     }
 
@@ -104,6 +108,15 @@ final class SystemMonitor: ObservableObject {
             }
         }
         lastNet = (rx, tx, now)
+    }
+
+    /// Free space as Finder reports it (counts purgeable space as available).
+    private func sampleDisk() {
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        guard let v = try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]),
+              let free = v.volumeAvailableCapacityForImportantUsage, let total = v.volumeTotalCapacity else { return }
+        diskFree = free
+        diskTotal = Int64(total)
     }
 
     private func sampleAgents() {
@@ -195,6 +208,12 @@ struct StatusBarView: View {
     private static let ochre = Color(red: 0xC8/255, green: 0x95/255, blue: 0x6A/255)
     private static let red = Color(red: 0xB5/255, green: 0x52/255, blue: 0x4A/255)
 
+    /// Disk turns ochre under 50 GB free and red under 20 GB.
+    private var diskTint: Color {
+        let free = Double(mon.diskFree) / 1_073_741_824
+        return free > 50 ? Self.sage : (free > 20 ? Self.ochre : Self.red)
+    }
+
     private func tint(_ f: Double) -> Color { f < 0.70 ? Self.sage : (f < 0.85 ? Self.ochre : Self.red) }
     private func gb(_ b: UInt64) -> String { String(format: "%.1f", Double(b) / 1_073_741_824) }
     private func rate(_ bps: Double) -> String {
@@ -243,6 +262,26 @@ struct StatusBarView: View {
                 }
             }
             .help("Memory used (app + wired + compressed)")
+
+            Button {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.settings.Storage") {
+                    NSWorkspace.shared.open(url)
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Text("DISK").fontWeight(.semibold)
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.primary.opacity(0.12))
+                            Capsule().fill(diskTint).frame(width: geo.size.width * mon.diskUsedFraction)
+                        }
+                    }
+                    .frame(width: 50, height: 5)
+                    Text("\(gb(UInt64(max(mon.diskFree, 0)))) GB free").monospacedDigit()
+                }
+            }
+            .buttonStyle(.plain)
+            .help("Disk space. Click for macOS Storage; run `space` (Cmd+Shift+X) to clear caches and build files")
 
             HStack(spacing: 3) {
                 Image(systemName: "arrow.down").font(.system(size: 8, weight: .bold))
